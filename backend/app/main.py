@@ -21,8 +21,10 @@ async def lifespan(app: FastAPI):
     logging.getLogger(__name__).info(
         "LLM provider: %s (%s)", app.state.provider.name, app.state.provider.model
     )
-    yield
-    await engine.dispose()
+    try:
+        yield
+    finally:
+        await engine.dispose()
 
 
 app = FastAPI(title="PolyLang API", version="2.0.0", lifespan=lifespan)

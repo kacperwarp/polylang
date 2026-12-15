@@ -1,5 +1,9 @@
 FROM python:3.13-slim
 
+# Security updates newer than the base image. pip is not needed: uv installs the packages.
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
+    && pip uninstall -y --root-user-action=ignore pip
+
 COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /bin/uv
 
 WORKDIR /app
@@ -11,7 +15,7 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 # Dependencies first, so code changes do not reinstall them.
 COPY pyproject.toml uv.lock .python-version ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-build --no-dev --no-install-project
 
 COPY alembic.ini ./
 COPY alembic ./alembic

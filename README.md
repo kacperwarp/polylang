@@ -1,5 +1,8 @@
 # PolyLang
 
+[![CI](https://github.com/kacperwarp/polylang/actions/workflows/ci.yml/badge.svg)](https://github.com/kacperwarp/polylang/actions/workflows/ci.yml)
+[![Quality gate](https://sonarcloud.io/api/project_badges/measure?project=kacperwarp_polylang&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=kacperwarp_polylang)
+
 AI-assisted vocabulary builder. Pick the language you are learning, the language of translations and a situation ("checking in at a hotel"), and PolyLang generates words or phrases with translations, transliteration for non-Latin scripts and audio playback. Every set gets its own shareable link, and more words can be added to it, up to 40.
 
 The interface is available in English and Polish. Eight languages are offered, in any pair: English (British and American), Polish, German, French, Spanish, Italian and Russian.
@@ -139,6 +142,12 @@ npm run build
 ```
 
 The backend tests never call a real model: they use the `mock` provider, a scripted provider (invalid JSON, duplicates, missing items, timeouts, provider errors) and a fake Gemini client. GitHub Actions ([ci.yml](.github/workflows/ci.yml)) runs all of the above, checks that the OpenAPI schema and generated types are up to date, and starts the whole stack with Docker Compose for a smoke test.
+
+### Code and security scans
+
+- **[SonarQube Cloud](https://sonarcloud.io/project/overview?id=kacperwarp_polylang)** analyses the code after every push. Valid findings are fixed; the ones left on purpose, such as the password of the local development database, are marked there with a reason.
+- **[Trivy](https://trivy.dev)** runs in GitHub Actions and scans the lock files and both Docker images. The build fails on a high or critical vulnerability that already has a fix.
+- **Smaller attack surface:** the images install system security updates and do not contain `pip` or `npm`, which the running apps do not need. Third-party actions are pinned to a commit.
 
 ## Data model
 
