@@ -4,9 +4,11 @@ AI-assisted vocabulary builder. Pick the language you are learning, the language
 
 The interface is available in English and Polish. Eight languages are offered, in any pair: English (British and American), Polish, German, French, Spanish, Italian and Russian.
 
+**Live demo:** https://polylang-web.niceground-0a816c2c.switzerlandnorth.azurecontainerapps.io, running on Azure with Gemini 3.5 Flash-Lite. The apps sleep when nobody uses them, so the first page may take a few seconds. Generation is limited per visitor and per day ([how it is deployed](#deployment-on-azure)).
+
 ![A set of Spanish words with English translations](.github/screenshot.png)
 
-> This is a rewrite of a 2023 prototype (React + Vite) that called the model from the browser and parsed comma-separated answers. The git history shows both versions.
+> This is a rewrite of a project I started in 2023, in high school. See [History](#history).
 
 ## Quick start
 
@@ -75,9 +77,33 @@ browser ──► Next.js (TypeScript) ──/api/* rewrite──► FastAPI (Py
 - Next.js rewrites forward the browser's own `X-Forwarded-For` header but **do not add the client address** (checked with Next.js 16.4). The API therefore trusts `X-Forwarded-For` only from the web container (`FORWARDED_ALLOW_IPS` in `docker-compose.yml`) and Uvicorn takes the right-most untrusted address.
 - In production an edge proxy (Caddy, nginx or the hosting platform) in front of Next.js must append the real client address to `X-Forwarded-For`; then a spoofed value from the browser is ignored. In the local Docker setup there is no edge proxy, so all browsers share one per-IP bucket unless they send the header themselves. That is acceptable locally and the daily limit still caps costs.
 
+## Deployment on Azure
+
+The demo runs on Azure Container Apps. It was set up by hand with the Azure CLI; describing it as code (Bicep) and deploying from GitHub Actions is the next step.
+
+```
+browser ──HTTPS──► polylang-web (public) ──HTTP, inside the environment──► polylang-api (internal) ──TLS──► PostgreSQL
+```
+
+| Part | Azure service | Settings |
+|---|---|---|
+| `polylang-web` | Container App, external ingress | 0.25 vCPU, 0.5 GiB, scales to zero |
+| `polylang-api` | Container App, internal ingress: only reachable from the web app | 0.25 vCPU, 0.5 GiB, scales to zero, at most 1 replica (the per-IP limit is kept in memory) |
+| database | Azure Database for PostgreSQL, Flexible Server | Burstable B1ms, 32 GB, PostgreSQL 18 |
+| images | GitHub Container Registry (`ghcr.io/kacperwarp/polylang-api`, `-web`) | public, built for `linux/amd64` |
+
+- **Secrets** (the database URL with its password and the Gemini key) are Container Apps secrets, passed to the API as environment variables. They are not in the repository or the images.
+- **The frontend finds the API by its app name**, `http://polylang-api`. The rewrite target is fixed at build time, so the web image is built with `--build-arg API_INTERNAL_URL=http://polylang-api`.
+- **Client IP:** the Azure edge proxy appends the real client address to `X-Forwarded-For`, and every hop after it has a private address. The API therefore sets `FORWARDED_ALLOW_IPS` to the private ranges, and the per-IP limit counts each visitor separately.
+- **Costs:** the apps scale to zero, and B1ms is covered by Azure's free PostgreSQL allowance for 12 months. Model calls have a daily limit.
+
+Releasing a new version: [docs/release.md](docs/release.md).
+
 ## Development
 
-### Run the apps without Docker
+### Run with hot reload
+
+For working on the code: changes show up without rebuilding the images. To just run the app, use the [Quick start](#quick-start).
 
 ```bash
 docker compose up -d db                       # PostgreSQL only
@@ -87,6 +113,7 @@ uv sync
 uv run alembic upgrade head
 uv run uvicorn app.main:app --reload          # http://localhost:8000
 
+# in a second terminal, from the repository root
 cd frontend
 npm ci --ignore-scripts
 npm run dev                                   # http://localhost:3000
@@ -103,7 +130,7 @@ uv run pytest
 uv run ruff check . && uv run ruff format --check .
 
 # frontend
-cd frontend
+cd ../frontend
 npm test            # Vitest + Testing Library
 npm run lint
 npm run typecheck
@@ -123,44 +150,7 @@ The backend tests never call a real model: they use the `mock` provider, a scrip
 
 User accounts can be added later with a `users` table and a nullable `sets.user_id`.
 
-### Cost queries
-
-```sql
--- Cost and tokens per day
-SELECT date_trunc('day', created_at) AS day,
-       count(*)                      AS calls,
-       sum(input_tokens)             AS input_tokens,
-       sum(output_tokens)            AS output_tokens,
-       sum(cost_usd)                 AS cost_usd
-FROM generations
-GROUP BY 1
-ORDER BY 1 DESC;
-
--- Average cost and latency of one generated set (all calls, including retries)
-SELECT avg(set_cost) AS avg_cost_usd, avg(set_ms) AS avg_duration_ms
-FROM (
-  SELECT set_id, sum(cost_usd) AS set_cost, sum(duration_ms) AS set_ms
-  FROM generations
-  WHERE set_id IS NOT NULL
-  GROUP BY set_id
-) per_set;
-
--- Failure rate per model and status
-SELECT model, status, count(*),
-       round(100.0 * count(*) / sum(count(*)) OVER (PARTITION BY model), 1) AS pct
-FROM generations
-GROUP BY model, status
-ORDER BY model, count(*) DESC;
-
--- Most popular language pairs
-SELECT learn_language, translation_language, count(*)
-FROM sets
-GROUP BY 1, 2
-ORDER BY 3 DESC
-LIMIT 10;
-```
-
-Run them with `docker compose exec db psql -U polylang`.
+SQL for cost, latency and failure rate per model: [docs/cost-queries.md](docs/cost-queries.md).
 
 ## More about Gemini
 
@@ -180,7 +170,7 @@ All optional, in `.env` (see [`.env.example`](.env.example)):
 ### Free tier, costs and terms
 
 - **Free tier.** Google no longer lists the numbers in its docs; independent readings from autumn 2026 report about **500 requests a day and 10–15 a minute** for Gemini 3.5 Flash-Lite. Your exact limits are at https://aistudio.google.com/rate-limit. The daily quota resets at midnight Pacific time. One set is usually one request; the thinking level does not change the count.
-- **Cost on the paid tier.** About 450 input tokens and 800–1,200 output tokens (including "thinking") per set of 10 words, so **about $0.003 per set**, or roughly 300 sets per dollar. Check real numbers with the [cost queries](#cost-queries).
+- **Cost on the paid tier.** About 450 input tokens and 800–1,200 output tokens (including "thinking") per set of 10 words, so **about $0.003 per set**, or roughly 300 sets per dollar. Check real numbers with the [cost queries](docs/cost-queries.md).
 - **Users in the EEA, Switzerland or the UK.** The Gemini API Additional Terms (effective March 23, 2026) say: *"You may use only Paid Services when making API Clients available to users in the European Economic Area, Switzerland, or the United Kingdom."* Running PolyLang for yourself with your own key is fine on the free tier. If you host it for other people there, enable billing in your Google Cloud project, set a budget alert and keep the app limits low.
 
 ### Troubleshooting
@@ -194,7 +184,7 @@ Check the logs with `docker compose logs api --tail 50`. The key is never logged
 | "The AI model is temporarily unavailable" | `HTTP 400` | Usually an invalid key. Copy it again, without spaces or quotes. |
 | same | `HTTP 401` / `HTTP 403` | Expired key or no access for the project. Create a new key. |
 | same | `HTTP 404` | Unknown model name in `LLM_MODEL`. |
-| same | `HTTP 429` | Free-tier limit reached. Wait a minute or until the daily reset. |
+| same | `HTTP 429` | Gemini rate limit or quota reached. Wait a minute or until the daily reset. |
 | same | `HTTP 500` / `HTTP 503` | Google-side problem. Try again later. |
 | "The model took too long to answer" | `timeout` in `generations` | Raise `LLM_TIMEOUT_SECONDS`. |
 | "The model returned an invalid answer" | `Invalid LLM output` | Invalid JSON twice in a row. Try again or another model. |
@@ -222,9 +212,25 @@ frontend/
   src/components/   form, language picker, word cards, …
   src/lib/          API client, generated types, speech, recent sets
   tests/
+docs/               release steps, cost queries
 docker-compose.yml
 ```
 
+## History
+
+I started PolyLang in 2023, in high school, soon after ChatGPT came out. The first version was a React + Vite app that called the OpenAI API (gpt-3.5-turbo) straight from the browser and asked for word pairs separated by commas. The model did not always keep that format, and turning its text into a reliable list was the part I could not solve then. The version in the git history therefore shows a fixed sample list. It still won an award in a school competition, and the [2023 site](https://papaya-peony-79cef0.netlify.app) is still online.
+
+In 2026 I came back to the idea and rewrote it from scratch:
+
+- the model is called by a FastAPI backend, so the API key never reaches the browser and usage can be limited;
+- the model answers in JSON that matches a schema, and every answer is validated and cleaned, instead of parsing free text;
+- sets are stored in PostgreSQL and get their own links;
+- tests run without a real model, and the app is deployed on Azure.
+
+| 2023 | 2026 |
+|---|---|
+| ![The 2023 version: a form and a fixed list of English words](.github/screenshot-2023.png) | ![The 2026 version: a form and generated word cards](.github/screenshot.png) |
+
 ## Not in this stage
 
-Quizzes, texts using the words, user accounts and hosting.
+Quizzes, texts using the words and user accounts.
